@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fog Lens</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1317">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0e1317;--panel:#182027;--line:#2c3842;--text:#e9eef1;--mute:#93a3ad;--amber:#f5b82e;--bad:#ff8a7a;--good:#6fd39a;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+body{height:100dvh;background:var(--bg);color:var(--text);font:500 17px/1.4 "Barlow Semi Condensed",system-ui,sans-serif;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);touch-action:manipulation}
+#stage{flex:1;min-height:0;position:relative;background:#000}
+canvas,video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+video{display:none}
+#badge{position:absolute;top:10px;left:10px;background:rgba(14,19,23,.8);padding:4px 10px;border-radius:6px;font-weight:700;color:var(--amber)}
+#panel{background:var(--panel);border-top:1px solid var(--line);padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+.row{display:flex;align-items:center;gap:12px;margin:4px 0}
+.row label{width:88px;color:var(--mute)}
+.row output{width:36px;text-align:right}
+input[type=range]{flex:1;accent-color:var(--amber);height:34px}
+.btns{display:flex;gap:10px;margin-top:8px}
+button{flex:1;min-height:52px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:700 17px "Barlow Semi Condensed",system-ui,sans-serif;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button.main{background:var(--amber);color:#1a1300;border-color:var(--amber)}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#gate{position:fixed;inset:0;background:var(--bg);padding:max(20px,env(safe-area-inset-top,0px)) 22px max(20px,env(safe-area-inset-bottom,0px));overflow-y:auto;display:flex;flex-direction:column;gap:12px;z-index:5}
+#gate h1{margin:8px 0 0;font-size:40px;line-height:1.05}
+#gate p{margin:0;color:var(--mute);max-width:34em}
+#gate p b{color:var(--text)}
+#status{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+#status.ok{border-color:var(--good)}
+#status.bad{border-color:var(--bad)}
+#help{display:none;padding:12px;border:1px solid var(--bad);border-radius:10px}
+#help h2{margin:0 0 6px;font-size:19px;color:var(--bad)}
+#help ol{margin:4px 0 8px;padding-left:20px;color:var(--text)}
+#help li{margin:3px 0}
+#msg{color:var(--bad);min-height:1.2em}
+</style>
+</head>
+<body>
+<div id="gate">
+  <h1>Fog Lens</h1>
+  <p>Point your phone at the road and see through haze with enhanced contrast.</p>
+  <p><b>Safety first.</b> Mount the phone on the dash so it never blocks your view, and let a passenger adjust it. Never hold or touch it while driving. This is a visual aid, not a replacement for slowing down, using fog lights and keeping your distance.</p>
+  <div id="status">Checking camera permission…</div>
+  <p id="msg"></p>
+  <div id="help">
+    <h2>Camera is blocked</h2>
+    <p>Allow it for this site, then tap Try again.</p>
+    <ol>
+      <li><b>Chrome / Edge (Android):</b> tap the icon left of the address bar → Permissions → Camera → Allow. Or Menu ⋮ → Settings → Site settings → Camera.</li>
+      <li><b>Samsung Internet:</b> tap the address bar icon → Permissions → Camera → Allow.</li>
+      <li><b>Safari (iPhone):</b> tap aA in the address bar → Website Settings → Camera → Allow.</li>
+      <li>Also check the phone's Settings → Apps → your browser → Permissions → Camera is not set to Deny.</li>
+    </ol>
+    <p>Then reload this page.</p>
+  </div>
+  <button class="main" id="start">Start camera</button>
+  <button id="photo">Use a photo instead</button>
+  <input type="file" id="pick" accept="image/*" capture="environment" hidden>
+</div>
+
+<div id="stage">
+  <video id="vid" playsinline muted autoplay></video>
+  <canvas id="out"></canvas>
+  <div id="badge">Clear view</div>
+</div>
+
+<div id="panel">
+  <div class="row"><label for="clar">Clarity</label><input id="clar" type="range" min="30" max="98" value="85"><output id="o1">85</output></div>
+  <div class="row"><label for="bri">Brightness</label><input id="bri" type="range" min="-30" max="60" value="10"><output id="o2">10</output></div>
+  <div class="row"><label for="con">Contrast</label><input id="con" type="range" min="100" max="200" value="125"><output id="o3">125</output></div>
+  <div class="btns">
+    <button id="cmp">Hold to compare</button>
+    <button id="flip">Flip camera</button>
+    <button id="fs">Full screen</button>
+  </div>
+</div>
+
+<script>
+(function(){
+var W=320,H=240,R=4,SR=6;
+var $=function(id){return document.getElementById(id)};
+var vid=$('vid'),out=$('out'),badge=$('badge');
+var ctx=out.getContext('2d',{willReadFrequently:true});
+var work=document.createElement('canvas'),wctx=work.getContext('2d',{willReadFrequently:true});
+var photo=null,stream=null,facing='environment',frame=0,last=0,A=[225,225,225],raw=false,wake=null,busy=false;
+var mn=new Float32Array(W*H),dk=new Float32Array(W*H);
+
+['clar','bri','con'].forEach(function(id,i){var e=$(id);e.oninput=function(){$('o'+(i+1)).value=e.value;if(photo){frame=0;process()}}});
+
+function setSize(vw,vh){
+  var s=320/Math.max(vw,vh);W=Math.max(2,Math.round(vw*s));H=Math.max(2,Math.round(vh*s));
+  out.width=work.width=W;out.height=work.height=H;
+  mn=new Float32Array(W*H);dk=new Float32Array(W*H);
+}
+function boxMin(src,dst,w,h,r){
+  var tmp=new Float32Array(w*h),x,y,k,m,v;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){m=1e9;for(k=-r;k<=r;k++){var xx=x+k;if(xx>=0&&xx<w){v=src[y*w+xx];if(v<m)m=v}}tmp[y*w+x]=m}
+  for(y=0;y<h;y++)for(x=0;x<w;x++){m=1e9;for(k=-r;k<=r;k++){var yy=y+k;if(yy>=0&&yy<h){v=tmp[yy*w+x];if(v<m)m=v}}dst[y*w+x]=m}
+}
+function boxAvg(a,w,h,r){
+  var tmp=new Float32Array(w*h),x,y,k,s,c;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){s=0;c=0;for(k=-r;k<=r;k++){var xx=x+k;if(xx>=0&&xx<w){s+=a[y*w+xx];c++}}tmp[y*w+x]=s/c}
+  for(y=0;y<h;y++)for(x=0;x<w;x++){s=0;c=0;for(k=-r;k<=r;k++){var yy=y+k;if(yy>=0&&yy<h){s+=tmp[yy*w+x];c++}}a[y*w+x]=s/c}
+}
+function process(){
+  wctx.drawImage(photo||vid,0,0,W,H);
+  var img=wctx.getImageData(0,0,W,H),d=img.data,n=W*H,i,p;
+  var omega=$('clar').value/100,bri=+$('bri').value,con=$('con').value/100;
+  if(frame%20===0){
+    var hist=new Uint16Array(256);
+    for(i=0;i<n;i++){p=i*4;hist[Math.min(d[p],d[p+1],d[p+2])]++}
+    var cnt=0,thr=255;for(;thr>0;thr--){cnt+=hist[thr];if(cnt>n*0.01)break}
+    var sr=0,sg=0,sb=0,c=0;
+    for(i=0;i<n;i++){p=i*4;if(Math.min(d[p],d[p+1],d[p+2])>=thr){sr+=d[p];sg+=d[p+1];sb+=d[p+2];c++}}
+    if(c){var t=[sr/c,sg/c,sb/c];for(var k=0;k<3;k++){t[k]=Math.max(150,Math.min(245,t[k]));A[k]=A[k]*0.8+t[k]*0.2}}
+  }
+  for(i=0;i<n;i++){p=i*4;mn[i]=Math.min(d[p]/A[0],d[p+1]/A[1],d[p+2]/A[2])}
+  boxMin(mn,dk,W,H,R);
+  for(i=0;i<n;i++){dk[i]=Math.max(0.18,1-omega*dk[i])}
+  boxAvg(dk,W,H,SR);
+  for(i=0;i<n;i++){
+    p=i*4;var t2=dk[i];
+    for(var ch=0;ch<3;ch++){
+      var v=(d[p+ch]-A[ch])/t2+A[ch];
+      v=(v-128)*con+128+bri;
+      d[p+ch]=v<0?0:v>255?255:v;
+    }
+  }
+  ctx.putImageData(img,0,0);
+}
+function loop(t){
+  requestAnimationFrame(loop);
+  if(photo||!stream||vid.readyState<2||raw||document.hidden)return;
+  if(t-last<45)return;
+  last=t;frame++;process();
+}
+
+/* ---------- permission system ---------- */
+function setStatus(text,cls){var s=$('status');s.textContent=text;s.className=cls||''}
+function showHelp(v){$('help').style.display=v?'block':'none'}
+function applyState(state){
+  if(state==='granted'){setStatus('Camera permission: allowed','ok');showHelp(false)}
+  else if(state==='denied'){setStatus('Camera permission: blocked for this site','bad');showHelp(true);$('start').textContent='Try again'}
+  else setStatus('Camera permission: not asked yet. Tap Start camera and choose Allow.');
+}
+async function checkPermission(){
+  if(!window.isSecureContext){
+    setStatus('This page is not on a secure (https) address, so the browser will not allow the camera.','bad');
+    $('msg').textContent='Open it from an https link (for example a free Netlify or GitHub Pages site), not from a file or http address. Use a photo instead works anywhere.';
+    return null;
+  }
+  if(window.self!==window.top){
+    setStatus('This page is embedded inside another app, which can block the camera.','bad');
+    $('msg').textContent='Open this page directly in your browser, in its own tab.';
+  }
+  try{
+    var ps=await navigator.permissions.query({name:'camera'});
+    applyState(ps.state);ps.onchange=function(){applyState(ps.state)};
+    return ps.state;
+  }catch(e){applyState('prompt');return null}
+}
+function describe(e){
+  var n=e&&e.name;
+  if(n==='NotAllowedError'||n==='PermissionDeniedError'){applyState('denied');return 'Permission was denied. Follow the steps above, then tap Try again.'}
+  if(n==='NotFoundError'||n==='DevicesNotFoundError')return 'No camera was found on this device.';
+  if(n==='NotReadableError'||n==='TrackStartError')return 'The camera is in use by another app. Close it and tap Try again.';
+  if(n==='SecurityError')return 'The browser blocked camera access here. Open the page over https, in its own tab.';
+  return 'Camera error: '+((e&&e.message)||n||'unknown')+'.';
+}
+async function open(c){return navigator.mediaDevices.getUserMedia(c)}
+async function start(){
+  if(busy)return;busy=true;$('msg').textContent='';
+  try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw {name:'SecurityError',message:'Camera API unavailable'};
+    if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}
+    var s;
+    try{s=await open({video:{facingMode:{ideal:facing},width:{ideal:640},height:{ideal:480}},audio:false})}
+    catch(e){if(e&&e.name==='OverconstrainedError')s=await open({video:true,audio:false});else throw e}
+    stream=s;photo=null;vid.srcObject=s;
+    await vid.play();
+    if(!vid.videoWidth)await new Promise(function(r){vid.onloadedmetadata=r});
+    setSize(vid.videoWidth,vid.videoHeight);frame=0;
+    $('gate').style.display='none';
+    try{if(navigator.wakeLock){wake=await navigator.wakeLock.request('screen')}}catch(e){}
+  }catch(e){
+    $('msg').textContent=describe(e);
+  }
+  busy=false;
+}
+document.addEventListener('visibilitychange',async function(){
+  if(!document.hidden&&stream&&navigator.wakeLock&&(!wake||wake.released)){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+});
+
+/* ---------- controls ---------- */
+$('start').onclick=start;
+$('flip').onclick=function(){facing=facing==='environment'?'user':'environment';start()};
+$('fs').onclick=function(){var e=document.documentElement;if(document.fullscreenElement)document.exitFullscreen();else if(e.requestFullscreen)e.requestFullscreen().catch(function(){})};
+function showRaw(v){raw=v;vid.style.display=(v&&!photo)?'block':'none';badge.textContent=v?'Raw camera':'Clear view'}
+var cmp=$('cmp');
+cmp.addEventListener('pointerdown',function(e){e.preventDefault();showRaw(true)});
+['pointerup','pointerleave','pointercancel'].forEach(function(ev){cmp.addEventListener(ev,function(){showRaw(false)})});
+cmp.addEventListener('contextmenu',function(e){e.preventDefault()});
+
+$('photo').onclick=function(){$('pick').click()};
+$('pick').onchange=function(){
+  var f=this.files[0];if(!f)return;var im=new Image();
+  im.onload=function(){
+    if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}
+    photo=im;setSize(im.naturalWidth,im.naturalHeight);frame=0;
+    $('gate').style.display='none';process();
+  };
+  im.src=URL.createObjectURL(f);
+};
+
+requestAnimationFrame(loop);
+checkPermission().then(function(state){if(state==='granted')start()});
+})();
+</script>
+</body>
+</html>
